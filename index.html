@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8">
+<style>
+html,body{margin:0;padding:0;background:transparent;font-family:-apple-system,"Apple SD Gothic Neo","Malgun Gothic",sans-serif}
+#wrap.hid{position:absolute;left:-9999px;top:0;width:420px}
+video.mirror{transform:scaleX(-1)}
+#wrap.busy video{filter:grayscale(1) brightness(.3)}
+#ov{position:absolute;left:0;right:0;top:0;bottom:0;display:none;align-items:center;justify-content:center;text-align:center;padding:24px;color:#fff;font-size:34px;font-weight:800;line-height:1.5;white-space:pre-line;text-shadow:0 2px 10px #000;z-index:3}
+#wrap.busy #ov{display:flex}
+#wrap.busy #badge{display:none}
+#wrap{position:relative;width:100%;max-width:420px;margin:0 auto;aspect-ratio:3/4;background:#000;border-radius:14px;overflow:hidden}
+video{width:100%;height:100%;display:block;object-fit:cover;background:#000}
+#badge{position:absolute;left:10px;top:10px;padding:6px 12px;border-radius:999px;background:rgba(0,0,0,.7);color:#fff;font-size:18px;font-weight:700}
+#shot{display:none;width:100%;max-width:420px;margin:12px auto 0;padding:20px 0;border:0;border-radius:18px;background:#F28C28;color:#fff;font-size:34px;font-weight:800;cursor:pointer}
+#shot:active{background:#d9791a}
+#err{color:#b00020;font-size:18px;padding:8px 2px;white-space:pre-line}
+</style></head>
+<body>
+<div id="wrap"><video id="v" autoplay playsinline muted></video><div id="badge">📷 카메라 켜는 중…</div><div id="ov"></div></div>
+<button id="shot" type="button">📷 촬영</button>
+<div id="err"></div>
+<script>
+(function () {
+  function send(type, data) {
+    window.parent.postMessage(Object.assign({ isStreamlitMessage: true, type: type }, data || {}), "*");
+  }
+  var v = document.getElementById("v"), badge = document.getElementById("badge"), errEl = document.getElementById("err");
+  var args = { mirror: false, hidden: false, ack: 0, manual: true, max_w: 960 };
+  var shotBtn = document.getElementById("shot");
+  var stream = null, waiting = false, waitStart = 0, lastSent = 0, lastForce = 0, forceReq = false;
+  var lastSmall = null, prevSmall = null, pendingSmall = null;
+  var sc = document.createElement("canvas"); sc.width = 24; sc.height = 32;
+  var sx = sc.getContext("2d", { willReadFrequently: true });
+  var fc = document.createElement("canvas");
+
+  var wrapEl = document.getElementById("wrap"), ovEl = document.getElementById("ov");
+  function setBadge(t) { badge.textContent = t; }
+  function refresh() {   // 숨김 / 분석 중(카메라 비활성 + 중앙 문구) 표시
+    wrapEl.className = (args.hidden ? "hid " : "") + (waiting ? "busy" : "");
+    ovEl.textContent = waiting ? "🔍\n분석하고 있어요…\n잠시만요" : "";
+    shotBtn.style.display = (args.manual && !args.hidden && !waiting && stream) ? "block" : "none";
+    v.className = args.mirror ? "mirror" : "";
+  }
+  function fit() { send("streamlit:setFrameHeight", { height: args.hidden ? 0 : document.documentElement.scrollHeight }); }
+  function crop() {   // 화면에 보이는 세로(3:4) 영역만 사용
+    var w = v.videoWidth, h = v.videoHeight, cw, ch;
+    if (w / h > 3 / 4) { ch = h; cw = h * 3 / 4; } else { cw = w; ch = w * 4 / 3; }
+    return { x: (w - cw) / 2, y: (h - ch) / 2, w: cw, h: ch };
+  }
+  function small() {
+    if (!v.videoWidth) return null;
+    var c = crop();
+    sx.drawImage(v, c.x, c.y, c.w, c.h, 0, 0, 24, 32);
+    var d = sx.getImageData(0, 0, 24, 32).data, g = new Float32Array(768);
+    for (var i = 0; i < 768; i++) { g[i] = d[i * 4] * 0.299 + d[i * 4 + 1] * 0.587 + d[i * 4 + 2] * 0.114; }
+    return g;
+  }
+  function diff(a, b) {
+    if (!a || !b) return 999;
+    var s = 0; for (var i = 0; i < a.length; i++) { s += Math.abs(a[i] - b[i]); }
+    return s / a.length;
+  }
+  function capture() {
+    var c = crop(), k = Math.min(1, args.max_w / Math.max(c.w, c.h));
+    fc.width = Math.round(c.w * k); fc.height = Math.round(c.h * k);
+    fc.getContext("2d").drawImage(v, c.x, c.y, c.w, c.h, 0, 0, fc.width, fc.height);
+    return fc.toDataURL("image/jpeg", 0.85);
+  }
+  function tick() {
+    if (!stream || v.readyState < 2 || !v.videoWidth) return;
+    if (args.manual) { if (!waiting) { setBadge("📷 화면을 비추고 촬영을 눌러 주세요"); } return; }
+    if (waiting) {
+      if (Date.now() - waitStart > 45000) { waiting = false; refresh(); } else { return; }
+    }
+    var cur = small(), dStable = diff(cur, prevSmall); prevSmall = cur;
+    var go = false;
+    if (forceReq) { go = true; }
+    else if (!lastSmall) { go = dStable < args.stable_t; if (!go) setBadge("✋ 카메라를 잠깐 멈춰 주세요"); }
+    else {
+      var dRef = diff(cur, lastSmall);
+      if (dRef > args.change_t) {
+        if (dStable < args.stable_t) { go = true; } else { setBadge("✋ 잠깐 멈춰 주세요"); }
+      } else { setBadge("👀 화면이 바뀌면 자동으로 알려 드려요"); }
+    }
+    if (go) {
+      forceReq = false; waiting = true; waitStart = Date.now();
+      pendingSmall = cur; lastSent = Math.max(Date.now(), lastSent + 1);
+      refresh();
+      send("streamlit:setComponentValue", { value: { id: lastSent, img: capture() }, dataType: "json" });
+    }
+  }
+  function onRender(a) {
+    for (var k in a) { args[k] = a[k]; }
+    if (waiting && args.ack === lastSent) { waiting = false; lastSmall = pendingSmall; try { v.play(); } catch (e) {} }
+    refresh();
+    fit();
+  }
+  function start() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      errEl.textContent = "이 브라우저에서는 카메라를 쓸 수 없어요. 주소가 http://localhost 로 시작하는지 확인해 주세요.";
+      setBadge("❌ 카메라 불가"); fit(); return;
+    }
+    navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" }, width: { ideal: 720 }, height: { ideal: 1280 }, aspectRatio: { ideal: 0.75 } }, audio: false })
+      .then(function (s) {
+        stream = s; v.srcObject = s;
+        v.onloadedmetadata = function () { v.play(); setBadge("📷 카메라 켜짐"); refresh(); fit(); };
+      })
+      .catch(function (e) {
+        errEl.textContent = "카메라를 켤 수 없어요: " + (e && e.name ? e.name : "") + " " + (e && e.message ? e.message : "") +
+          "\n주소창의 카메라 아이콘에서 '허용'했는지, 맥 설정 > 개인정보 보호 및 보안 > 카메라에서 Chrome이 켜져 있는지 확인해 주세요.";
+        setBadge("❌ 카메라 꺼짐"); fit();
+      });
+  }
+  window.addEventListener("message", function (e) {
+    if (e.data && e.data.type === "streamlit:render") { onRender(e.data.args || {}); }
+  });
+  shotBtn.addEventListener("click", function () {   // 촬영: 사진을 멈추고 분석 중 표시, 사진 한 장을 파이썬으로 보냄
+    if (!stream || waiting || !v.videoWidth) { return; }
+    waiting = true; waitStart = Date.now(); lastSent = Math.max(Date.now(), lastSent + 1);
+    var img = capture();
+    try { v.pause(); } catch (e) {}
+    refresh();
+    send("streamlit:setComponentValue", { value: { id: lastSent, img: img }, dataType: "json" });
+  });
+  window.addEventListener("resize", fit);
+  v.addEventListener("resize", fit);
+  send("streamlit:componentReady", { apiVersion: 1 });
+  fit(); start(); setInterval(tick, 500);
+})();
+</script>
+</body></html>

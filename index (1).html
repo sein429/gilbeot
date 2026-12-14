@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8">
+<style>
+html,body{margin:0;padding:0;background:transparent;font-family:-apple-system,"Apple SD Gothic Neo","Malgun Gothic",sans-serif}
+button{width:100%;height:84px;border:3px solid #5b4bd6;border-radius:18px;background:#efeaff;color:#2b1f8f;font-size:30px;font-weight:800;cursor:pointer}
+button.on{background:#ff5a36;border-color:#b3200a;color:#fff}
+#t{font-size:22px;color:#222;padding:8px 2px;min-height:30px;text-align:center}
+</style></head>
+<body>
+<button id="b">🎤 말로 대답하기</button>
+<div id="t"></div>
+<script>
+(function () {
+  function send(type, data) { window.parent.postMessage(Object.assign({ isStreamlitMessage: true, type: type }, data || {}), "*"); }
+  var b = document.getElementById("b"), t = document.getElementById("t");
+  var SR = window.SpeechRecognition || window.webkitSpeechRecognition, rec = null, on = false, finalText = "";
+  function fit() { send("streamlit:setFrameHeight", { height: document.documentElement.scrollHeight }); }
+  if (!SR) { b.disabled = true; t.textContent = "이 브라우저는 음성 인식을 지원하지 않아요. Chrome으로 열어 주세요."; }
+  function stop() { try { rec && rec.stop(); } catch (e) {} }
+  b.onclick = function () {
+    if (on) { stop(); return; }
+    finalText = ""; rec = new SR(); rec.lang = "ko-KR"; rec.interimResults = true; rec.continuous = false;
+    rec.onstart = function () { on = true; b.className = "on"; b.textContent = "🔴 듣고 있어요… (끝나면 누르세요)"; t.textContent = ""; fit(); };
+    rec.onresult = function (e) {
+      var interim = "";
+      for (var i = e.resultIndex; i < e.results.length; i++) {
+        if (e.results[i].isFinal) { finalText += e.results[i][0].transcript; } else { interim += e.results[i][0].transcript; }
+      }
+      t.textContent = "“" + (finalText + interim) + "”"; fit();
+    };
+    rec.onerror = function (e) {
+      var m = { "not-allowed": "마이크 사용을 '허용'해 주세요 (주소창 왼쪽 아이콘).", "no-speech": "소리가 안 들렸어요. 다시 눌러 말씀해 주세요.",
+                "audio-capture": "마이크를 찾을 수 없어요.", "network": "인터넷 연결을 확인해 주세요." };
+      t.textContent = m[e.error] || ("음성 인식 오류: " + e.error); fit();
+    };
+    rec.onend = function () {
+      on = false; b.className = ""; b.textContent = "🎤 말로 대답하기";
+      var txt = finalText.trim();
+      if (txt) { send("streamlit:setComponentValue", { value: { id: Date.now(), text: txt }, dataType: "json" }); }
+      fit();
+    };
+    try { rec.start(); } catch (e) { t.textContent = "음성 인식을 시작하지 못했어요: " + e.message; fit(); }
+  };
+  window.addEventListener("message", function () { fit(); });
+  send("streamlit:componentReady", { apiVersion: 1 }); fit();
+})();
+</script>
+</body></html>
